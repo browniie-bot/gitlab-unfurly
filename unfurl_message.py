@@ -12,7 +12,8 @@ import attr
 import bleach
 from kw.structlog_config import configure_structlog
 import requests
-from slackclient import SlackClient
+from slack.errors import SlackApiError
+from slack.web.client import WebClient
 import structlog
 
 
@@ -455,7 +456,7 @@ def get_handler(path_info):
 def unfurl(event, context):
     session = requests.Session()
     session.headers = {"PRIVATE-TOKEN": GITLAB_TOKEN, "User-Agent": "GitLab Unfurly"}
-    slack = SlackClient(SLACK_TOKEN)
+    slack = WebClient(token=SLACK_TOKEN)
 
     request_json = json.loads(event["body"])
 
@@ -490,12 +491,14 @@ def unfurl(event, context):
         attachment = handler(session, path_info)
 
         attachment["title_link"] = raw_url
-        r = slack.api_call(
-            "chat.unfurl",
-            channel=request_json["event"]["channel"],
-            ts=request_json["event"]["message_ts"],
-            unfurls={raw_url: attachment},
-        )
+        try:
+            r = slack.chat_unfurl(
+                channel=request_json["event"]["channel"],
+                ts=request_json["event"]["message_ts"],
+                unfurls={raw_url: attachment},
+            )
+        except SlackApiError as exc:
+            r = exc.response
         log.info("Slack API call", response=r)
 
     return OK_RESPONSE
@@ -514,14 +517,19 @@ def start_login(event, context):
 
 
 def finish_login(event, context):
-    slack = SlackClient(SLACK_TOKEN)
+    slack = WebClient(token=SLACK_TOKEN)
     auth_code = event["queryStringParameters"]["code"]
-    slack.api_call(
-        "oauth.access",
-        client_id=SLACK_CLIENT_ID,
-        client_secret=SLACK_CLIENT_SECRET,
-        code=auth_code,
-    )
+    try:
+        slack.api_call(
+            "oauth.access",
+            data={
+                "client_id": SLACK_CLIENT_ID,
+                "client_secret": SLACK_CLIENT_SECRET,
+                "code": auth_code,
+            },
+        )
+    except SlackApiError as exc:
+        log.error("Slack oauth.access failed", response=exc.response)
 
     return {
         "statusCode": 200,
